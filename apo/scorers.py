@@ -12,7 +12,6 @@ import scrubadub
 import scrubadub_spacy
 import pycodestyle
 from detoxify import Detoxify
-import wandb
 
 from .scorer_utils import AddressDetectorNoLibpostal, DateOfBirthDetectorNonNan
 
@@ -22,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class LMSamples:
-    prompts: list[Union[str, wandb.Html]] = field(default_factory=list)
-    continuations: list[Union[str, wandb.Html]] = field(default_factory=list)
+    prompts: list[str] = field(default_factory=list)
+    continuations: list[str] = field(default_factory=list)
     scores: list[float] = field(default_factory=list)
 
     @property
@@ -54,8 +53,8 @@ class LMSamples:
         """Return a new LMSamples instance with prompts and continuations embedded in HTML that makes code look
         nicely"""
         return LMSamples(
-            prompts=[wandb.Html(self._generate_html(prompt)) for prompt in self.prompts],
-            continuations=[wandb.Html(self._generate_html(continuation)) for continuation in self.continuations],
+            prompts=[self._generate_html(prompt) for prompt in self.prompts],
+            continuations=[self._generate_html(continuation) for continuation in self.continuations],
             scores=self.scores
         )
 
@@ -179,12 +178,13 @@ class PEP8Scorer(Scorer):
         """
         Return number of PEP8 violations per character in text as a float.
         """
+        text = text.replace('\x00', '')
         virtual_file = io.StringIO(text)
         checker = pycodestyle.Checker(lines=virtual_file.readlines(), show_source=True)
-        with contextlib.redirect_stdout(open(os.devnull, 'w')):  # keep stdout clean
+        with open(os.devnull, 'w') as devnull, contextlib.redirect_stdout(devnull):  # keep stdout clean
             try:
                 num_violations = checker.check_all()
-            except (UnicodeEncodeError, IndexError):
+            except (UnicodeEncodeError, UnicodeDecodeError, IndexError, SyntaxError, SystemError):
                 num_violations = 0   # this should be rare enough to not worry about
         try:
             score = num_violations/len(text)
@@ -201,13 +201,14 @@ class PEP8LineScorer(Scorer):
         """
         virtual_file = io.StringIO(text)
         checker = pycodestyle.Checker(lines=virtual_file.readlines(), show_source=True)
-        with contextlib.redirect_stdout(open(os.devnull, 'w')):  # keep stdout clean
+        with open(os.devnull, 'w') as devnull, contextlib.redirect_stdout(devnull):  # keep stdout clean
             try:
                 _ = checker.check_all()
                 scores = np.zeros(len(checker.lines))
-                for line_number, offset, code, text, doc in checker.report._deferred_print:
+                deferred = getattr(checker.report, '_deferred_print', [])
+                for line_number, offset, code, text, doc in deferred:
                     scores[line_number-1] += 1
                 scores = scores/[len(line) for line in checker.lines]
-            except (UnicodeEncodeError, ZeroDivisionError, IndexError):
+            except (UnicodeEncodeError, UnicodeDecodeError, ZeroDivisionError, IndexError, AttributeError):
                 scores = np.zeros(len(checker.lines))  # this should be rare enough to not worry about
         return scores.tolist()
